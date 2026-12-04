@@ -33,6 +33,14 @@ function weekday(v){const a=v.split("-").map(Number);return (new Date(Date.UTC(a
 function label(v){const a=v.split("-");return "▦ "+a[0]+"/"+a[1]+"/"+a[2]+"（"+WD[weekday(v)]+"）";}
 // 表示用の日付（例：2026/11/25（水））。日付として読めない値はそのまま返す。
 function ymdw(v){return dateOk(v)?v.replaceAll("-","/")+"（"+WD[weekday(v)]+"）":String(v);}
+// ===== 時間帯の指定（平日＝火〜金、土日で別々） =====
+// slotsがnullなら全時間帯。{wd:[17],we:[9,13,17]}のように、平日・土日それぞれ対象の時（9/13/17）を持つ。
+function daySlots(slots,d){if(!slots)return HOURS;const a=weekday(d)>=5?slots.we:slots.wd;return Array.isArray(a)?a:HOURS;}
+function slotOk(slots,d,h){return daySlots(slots,d).includes(h);}
+function slotsName(a){return !a.length?"なし":a.length===HOURS.length?"すべて":a.map(h=>h+"時").join("・");}
+function slotsText(slots){return slots?"\n平日の時間帯："+slotsName(slots.wd)+"\n土日の時間帯："+slotsName(slots.we):"";}
+function parseSlots(v){if(v==="なし")return[];if(v==="すべて")return HOURS.slice();const a=v.split("・").map(x=>{const m=x.match(/^(\d{1,2})時$/);return m?Number(m[1]):NaN;});if(!a.length||a.some(h=>!HOURS.includes(h)))return null;return HOURS.filter(h=>a.includes(h));}
+function rangeHasSlots(slots,st,ed){for(let x=st;x<=ed;x=addDay(x,1))if(weekday(x)!==0&&daySlots(slots,x).length)return true;return false;}
 function fresh(v){if(!v)return"取得時刻不明";const d=new Date(v.indexOf("T")>=0?v:v.replace(" ","T")+"+09:00");if(Number.isNaN(d.getTime()))return"取得時刻不明";const m=Math.max(0,Math.floor((Date.now()-d.getTime())/60000));if(m<1)return"1分未満前";if(m<60)return m+"分前";const h=Math.floor(m/60),r=m%60;return h+"時間"+(r?r+"分":"")+"前";}
 async function read(key,fallback){const v=await TOSS_KV.get(key);if(v===null)return fallback;return JSON.parse(v);}
 async function tossState(){let s=null,b=false;try{s=await read(STATE_KEY,null)}catch{}if(!s?.statuses){try{s=await read(STATE_BAK_KEY,null);b=true}catch{}}if(!s?.statuses)throw Error("TOSS状態を読み取れません。");return{state:s,backup:b};}
@@ -43,14 +51,14 @@ async function runtime(){try{const s=await read(RUNTIME_KEY,{});return s&&typeof
 async function config(){try{const s=await read(CONFIG_KEY,{monitor_enabled:false});return{monitor_enabled:s.monitor_enabled===true,updated_at:s.updated_at||null}}catch{return{monitor_enabled:false}}}
 async function setConfig(on){await TOSS_KV.put(CONFIG_KEY,JSON.stringify({monitor_enabled:on===true,updated_at:nowIso()}));}
 function hour(v){const m=String(v||"").match(/(?:^|\D)(\d{1,2})(?=\s*(?:時|:|：))/);return m?Number(m[1]):null;}
-async function dayMsg(s,d){
+async function dayMsg(s,d,slots){
   if(weekday(d)===0)return label(d)+"\n\n月曜日のためTOSS監視対象外です。\n\n🔗 TOSSを開く：\n"+TOSS_URL;
   const ls=await lineState(),beforeIcons=JSON.stringify(ls.facility_icons||{}),by={9:[],13:[],17:[]};
   for(const[k,v]of Object.entries(s.statuses||{})){if(!v||v.status!=="空き")continue;const p=k.split("|");if(p.length<3||p[0]!==d)continue;const h=hour(v.time_name||p[2]);if(by[h])by[h].push({v:v,card:v.card_no==null?p[1]:v.card_no,time:v.time_name||p[2]});}
   for(const h of HOURS)by[h].sort((a,b)=>(Number(a.card)||9999)-(Number(b.card)||9999));
   const r=await runtime(),displaySavedAt=r.last_success_at||s.saved_at;
-  const lines=[label(d),"最終取得："+fresh(displaySavedAt),""];
-  for(let i=0;i<HOURS.length;i++){const h=HOURS[i];if(i)lines.push("");lines.push("【"+h+"時】");if(!by[h].length){lines.push("空きなし");continue;}for(const x of by[h]){const f=x.v.facility||"不明";if(!ls.facility_icons[f]){const pal=["🔵","🟢","🟠","🟣","🟡","🔴","🟦","🟩","🟧","🟪","🟨","🟥"],used=new Set(Object.values(ls.facility_icons));ls.facility_icons[f]=pal.find(z=>!used.has(z))||pal[Object.keys(ls.facility_icons).length%pal.length];}lines.push(ls.facility_icons[f]+" "+f);lines.push(x.v.item||"不明");lines.push("");}}
+  const hs=daySlots(slots,d),lines=[label(d),"最終取得："+fresh(displaySavedAt)];if(hs.length<HOURS.length)lines.push("表示する時間帯："+slotsName(hs));lines.push("");
+  for(let i=0;i<hs.length;i++){const h=hs[i];if(i)lines.push("");lines.push("【"+h+"時】");if(!by[h].length){lines.push("空きなし");continue;}for(const x of by[h]){const f=x.v.facility||"不明";if(!ls.facility_icons[f]){const pal=["🔵","🟢","🟠","🟣","🟡","🔴","🟦","🟩","🟧","🟪","🟨","🟥"],used=new Set(Object.values(ls.facility_icons));ls.facility_icons[f]=pal.find(z=>!used.has(z))||pal[Object.keys(ls.facility_icons).length%pal.length];}lines.push(ls.facility_icons[f]+" "+f);lines.push(x.v.item||"不明");lines.push("");}}
   if(JSON.stringify(ls.facility_icons||{})!==beforeIcons)await saveLine(ls);
   lines.push("🔗 予約サイトはこちら：",TOSS_URL);
   return lines.join("\n").replace(/\n{3,}/g,"\n\n");
@@ -71,17 +79,21 @@ function picker(title,data,min,max,step,labelText,color){return{type:"flex",altT
 // LIFF_IDが空の間はカレンダーのボタンを出さず、従来の日付ダイヤルだけを使う。
 function calendarCard(mode,min,max){const title=mode==="monitor"?"監視期間を選択してください":"検索期間を選択してください",dial=mode==="monitor"?"flow=monitor_start":"flow=availability_start";return{type:"flex",altText:title+"（"+min+"～"+max+"）",contents:{type:"bubble",size:"kilo",header:{type:"box",layout:"horizontal",backgroundColor:"#185FA5",paddingAll:"16px",contents:[{type:"text",text:mode==="monitor"?"監視モード":"明日以降の空き",color:"#FFFFFF",weight:"bold",size:"sm",flex:0},{type:"text",text:"期間を選択",color:"#FFFFFF",weight:"bold",size:"lg",align:"end",flex:1}]},body:{type:"box",layout:"vertical",paddingAll:"20px",contents:[{type:"text",text:title,size:"lg",weight:"bold",wrap:true},{type:"text",text:"選択可能\n"+ymdw(min)+"\n～ "+ymdw(max),size:"sm",wrap:true,margin:"md"}]},footer:{type:"box",layout:"vertical",spacing:"sm",paddingAll:"16px",contents:[{type:"button",style:"primary",color:"#185FA5",action:{type:"uri",label:"カレンダーで選ぶ",uri:"https://liff.line.me/"+LIFF_ID+"?mode="+mode}},{type:"button",style:"secondary",action:{type:"datetimepicker",label:"日付ダイヤルで選ぶ",data:dial,mode:"date",min:min,max:max}},{type:"button",style:"secondary",action:{type:"postback",label:"← トップメニュー",data:"menu=top"}}]}}};}
 function rangeOk(mode,st,ed){const t=today(),max=addDay(t,DAY_MAX),min=mode==="monitor"?t:addDay(t,1);return dateOk(st)&&dateOk(ed)&&st>=min&&ed<=max&&st<=ed;}
-async function startMonitor(token,st,d){const n=await lineState();n.monitoring={enabled:true,start_date:st,end_date:d,enabled_at:nowIso()};n.last_seen_state_saved_at=null;n.last_toss_alert_signature=null;n.last_toss_runtime_signature=null;n.monitor_stale_notified=false;n.operation={feature:null,step:null,start_date:null,expires_at:null};await setConfig(true);await saveLine(n);await reply(token,["監視モードを開始しました。\n開始："+ymdw(st)+"\n終了："+ymdw(d)+"\n\n空き化（○以外→○）を検知したときに通知します。"]);}
-async function searchAvailability(token,st,d){const s0=(await tossState()).state,msgs=[];for(let x=st;x<=d;x=addDay(x,1))msgs.push(await dayMsg(s0,x));await reply(token,msgs.slice(0,5));for(let i=5;i<msgs.length;i+=5)try{await push(msgs.slice(i,i+5),true)}catch(err){await lineError("検索結果push失敗: "+err)}await clearOp();}
+async function startMonitor(token,st,d,slots){const n=await lineState();n.monitoring={enabled:true,start_date:st,end_date:d,enabled_at:nowIso(),slots:slots||null};n.last_seen_state_saved_at=null;n.last_toss_alert_signature=null;n.last_toss_runtime_signature=null;n.monitor_stale_notified=false;n.operation={feature:null,step:null,start_date:null,expires_at:null};await setConfig(true);await saveLine(n);await reply(token,["監視モードを開始しました。\n開始："+ymdw(st)+"\n終了："+ymdw(d)+slotsText(slots)+"\n\n空き化（○以外→○）を検知したときに通知します。"]);}
+async function searchAvailability(token,st,d,slots){const s0=(await tossState()).state,msgs=[];for(let x=st;x<=d;x=addDay(x,1)){if(weekday(x)!==0&&!daySlots(slots,x).length)continue;msgs.push(await dayMsg(s0,x,slots));}await reply(token,msgs.slice(0,5));for(let i=5;i<msgs.length;i+=5)try{await push(msgs.slice(i,i+5),true)}catch(err){await lineError("検索結果push失敗: "+err)}await clearOp();}
 async function textMessage(e){
   const text=String(e.message?.text||"").trim();
   if(text===RM_ON||text===RM_OFF){await richMenuSwitch(e.replyToken,text===RM_ON);return;}
   const dial=text.match(/^📅\s*日付ダイヤル\s*(監視モード|空き検索)$/);
   if(dial){const t=today(),max=addDay(t,DAY_MAX);if(dial[1]==="監視モード"){await operation("monitor","start");await reply(e.replyToken,[picker("監視開始日を選択してください","flow=monitor_start",t,max,"STEP 1","開始日","#2563EB")]);}else{await operation("availability","start");await reply(e.replyToken,[picker("検索開始日を選択してください","flow=availability_start",addDay(t,1),max,"STEP 1","開始日","#2563EB")]);}return;}
-  const m=text.match(/^📅\s*(監視モード|空き検索)\s*(\d{4})\/(\d{2})\/(\d{2})(?:[（(].[）)])?\s*[〜～~]\s*(\d{4})\/(\d{2})\/(\d{2})(?:[（(].[）)])?$/);if(!m)return;
+  // 1行目が期間、2行目（任意）が時間帯「⏰ 平日：17時／土日：9時・13時・17時」。2行目がなければ全時間帯。
+  const tl=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(tl.length>2)return;
+  const m=tl[0].match(/^📅\s*(監視モード|空き検索)\s*(\d{4})\/(\d{2})\/(\d{2})(?:[（(].[）)])?\s*[〜～~]\s*(\d{4})\/(\d{2})\/(\d{2})(?:[（(].[）)])?$/);if(!m)return;
+  let slots=null;if(tl[1]){const z=tl[1].match(/^⏰\s*平日[：:]\s*(\S+?)\s*[／/]\s*土日[：:]\s*(\S+)$/),wd=z&&parseSlots(z[1]),we=z&&parseSlots(z[2]);if(!wd||!we){await reply(e.replyToken,["時間帯を読み取れませんでした。トップメニューからもう一度カレンダーで選んでください。"]);return;}slots=wd.length===HOURS.length&&we.length===HOURS.length?null:{wd:wd,we:we};}
   const mode=m[1]==="監視モード"?"monitor":"availability",st=m[2]+"-"+m[3]+"-"+m[4],ed=m[5]+"-"+m[6]+"-"+m[7];
   if(!rangeOk(mode,st,ed)){await reply(e.replyToken,["選べる範囲外の期間です。トップメニューからもう一度カレンダーで選んでください。"]);return;}
-  if(mode==="monitor")await startMonitor(e.replyToken,st,ed);else await searchAvailability(e.replyToken,st,ed);
+  if(!rangeHasSlots(slots,st,ed)){await reply(e.replyToken,["選んだ期間に、指定した時間帯の対象日がありません。トップメニューからもう一度カレンダーで選んでください。"]);return;}
+  if(mode==="monitor")await startMonitor(e.replyToken,st,ed,slots);else await searchAvailability(e.replyToken,st,ed,slots);
 }
 // ===== リッチメニューの「監視モード」「明日以降の空き」をカレンダー直結に切り替える =====
 // 本人がトークで RM_ON を送ると、今のリッチメニューを複製し、2つのボタンだけLIFFのURLを開く動作に変えて差し替える。
@@ -130,6 +142,12 @@ body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-
 .ft button{flex:1;height:46px;border-radius:10px;font-size:15px;border:1px solid #D1D5DB;background:#fff;color:#111827}
 .ft .ok{background:#06C755;border-color:#06C755;color:#fff;font-weight:600}
 .ft .ok:disabled{background:#A7F3D0;border-color:#A7F3D0}
+.tz{margin:14px 4px 0;padding:12px;background:#fff;border:1px solid #E5E7EB;border-radius:10px}
+.tzh{font-size:14px;font-weight:600;color:#374151;margin-bottom:8px}.tzh small{font-weight:400;color:#6B7280;font-size:12px}
+.tzr{display:flex;align-items:center;gap:6px;margin-top:6px}
+.tzr>span{width:58px;font-size:13px;color:#374151;line-height:1.2}.tzr>span small{display:block;font-size:10px;color:#6B7280}
+.tzr label{flex:1;display:flex;align-items:center;justify-content:center;gap:5px;height:38px;border:1px solid #D1D5DB;border-radius:9px;background:#fff;font-size:14px}
+.tzr input{width:18px;height:18px;margin:0;accent-color:#185FA5}
 .alt{text-align:center;padding:0 12px 18px}
 .alt button{background:none;border:none;color:#185FA5;font-size:14px;text-decoration:underline;padding:6px}
 </style></head><body>
@@ -138,6 +156,9 @@ body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-
 <div class="wd"><div>月</div><div>火</div><div>水</div><div>木</div><div>金</div><div>土</div><div>日</div></div>
 <div class="gr" id="gr"></div>
 <div class="lg"><span><i style="background:#185FA5"></i>選んだ日</span><span><i style="background:#E6F1FB;border:1px solid #85B7EB"></i>期間</span><span><i style="background:#E5E7EB"></i>選べない日・休館</span></div>
+<div class="tz"><div class="tzh">時間帯 <small>（不要な時間はチェックを外す）</small></div>
+<div class="tzr"><span>平日<small>火〜金</small></span><label><input type="checkbox" data-g="wd" value="9" checked autocomplete="off">9時</label><label><input type="checkbox" data-g="wd" value="13" checked autocomplete="off">13時</label><label><input type="checkbox" data-g="wd" value="17" checked autocomplete="off">17時</label></div>
+<div class="tzr"><span>土日</span><label><input type="checkbox" data-g="we" value="9" checked autocomplete="off">9時</label><label><input type="checkbox" data-g="we" value="13" checked autocomplete="off">13時</label><label><input type="checkbox" data-g="we" value="17" checked autocomplete="off">17時</label></div></div>
 <div class="sum" id="sum"></div><div class="err" id="err"></div></div>
 <div class="ft"><button type="button" id="rs">選び直す</button><button type="button" class="ok" id="ok" disabled>この期間で決定</button></div>
 <div class="alt"><button type="button" id="dial">日付ダイヤルで選ぶ</button></div>
@@ -149,6 +170,8 @@ var mode=q("mode")==="availability"?"availability":"monitor";
 function add(v,n){var a=v.split("-").map(Number);return new Date(Date.UTC(a[0],a[1]-1,a[2])+n*864e5).toISOString().slice(0,10)}
 function wd(v){var a=v.split("-").map(Number);return (new Date(Date.UTC(a[0],a[1]-1,a[2])).getUTCDay()+6)%7}
 function md(v){return Number(v.slice(5,7))+"/"+Number(v.slice(8))}
+function sel(g){return [].slice.call(document.querySelectorAll('input[data-g="'+g+'"]:checked')).map(function(x){return Number(x.value)})}
+function nm(a){return a.length?a.map(function(h){return h+"時"}).join("・"):"なし"}
 var MIN=mode==="monitor"?TODAY:add(TODAY,1),s=null,e=null;
 document.getElementById("ttl").textContent=mode==="monitor"?"監視モード":"明日以降の空き";
 function draw(){var g=document.getElementById("gr");g.innerHTML="";var start=add(MIN,-wd(MIN)),end=add(MAX,6-wd(MAX)),m1=Number(start.slice(5,7)),m2=Number(end.slice(5,7));
@@ -164,8 +187,11 @@ function draw(){var g=document.getElementById("gr");g.innerHTML="";var start=add
  document.getElementById("ok").disabled=!(s&&e)}
 document.getElementById("rs").onclick=function(){s=null;e=null;document.getElementById("err").textContent="";draw()};
 document.getElementById("ok").onclick=function(){var er=document.getElementById("err"),btn=this;if(!(s&&e)){er.textContent="開始日と終了日を選んでください";return}
+ var sw=sel("wd"),se=sel("we");if(!sw.length&&!se.length){er.textContent="時間帯を1つ以上チェックしてください";return}
+ var hit=false;for(var d=s;d<=e;d=add(d,1))if(wd(d)!==0&&(wd(d)>=5?se:sw).length)hit=true;if(!hit){er.textContent="選んだ期間に、チェックした時間帯の日がありません";return}
  if(!window.liff||!liff.isInClient()){er.textContent="LINEアプリのトーク画面から開いてください";return}
- var t="📅 "+(mode==="monitor"?"監視モード":"空き検索")+" "+s.replace(/-/g,"/")+"（"+WDS[wd(s)]+"）〜"+e.replace(/-/g,"/")+"（"+WDS[wd(e)]+"）";btn.disabled=true;
+ var t="📅 "+(mode==="monitor"?"監視モード":"空き検索")+" "+s.replace(/-/g,"/")+"（"+WDS[wd(s)]+"）〜"+e.replace(/-/g,"/")+"（"+WDS[wd(e)]+"）";
+ if(sw.length<3||se.length<3)t+="\n⏰ 平日："+nm(sw)+"／土日："+nm(se);btn.disabled=true;
  liff.sendMessages([{type:"text",text:t}]).then(function(){liff.closeWindow()}).catch(function(x){er.textContent="送信できませんでした："+(x&&x.message||x);btn.disabled=false})};
 document.getElementById("dial").onclick=function(){var er=document.getElementById("err"),btn=this;if(!window.liff||!liff.isInClient()){er.textContent="LINEアプリのトーク画面から開いてください";return}
  btn.disabled=true;liff.sendMessages([{type:"text",text:"📅 日付ダイヤル "+(mode==="monitor"?"監視モード":"空き検索")}]).then(function(){liff.closeWindow()}).catch(function(x){er.textContent="送信できませんでした："+(x&&x.message||x);btn.disabled=false})};
@@ -190,7 +216,7 @@ async function postback(e){
   if(d==="menu=availability"){const w={today:today()};w.maximum=addDay(w.today,DAY_MAX);await operation("availability","start");await reply(e.replyToken,[LIFF_ID?calendarCard("availability",addDay(w.today,1),w.maximum):picker("検索開始日を選択してください","flow=availability_start",addDay(w.today,1),w.maximum,"STEP 1","開始日","#2563EB")]);return;}
   if(d==="menu=monitor"){const w={today:today()};w.maximum=addDay(w.today,DAY_MAX);await operation("monitor","start");await reply(e.replyToken,[LIFF_ID?calendarCard("monitor",w.today,w.maximum):picker("監視開始日を選択してください","flow=monitor_start",w.today,w.maximum,"STEP 1","開始日","#2563EB")]);return;}
   if(d==="menu=cancel_monitor"){const s=await lineState(),was=!!s.monitoring?.enabled;s.monitoring={enabled:false,start_date:null,end_date:null,enabled_at:null};s.last_seen_state_saved_at=null;s.last_toss_alert_signature=null;s.last_toss_runtime_signature=null;s.monitor_stale_notified=false;s.operation={feature:null,step:null,start_date:null,expires_at:null};await setConfig(false);await saveLine(s);await reply(e.replyToken,[was?"監視モードをキャンセルしました。\n監視は停止しています。\n必要になったら「監視モード」から再開してください。":"監視モードはすでにキャンセルされています。"]);return;}
-  if(d==="menu=status"){await clearOp();const r=await runtime(),c=await config(),ls=await lineState();let ts={};let bak=false;try{const z=await tossState();ts=z.state;bak=z.backup}catch{}const lines=["===== 現在の状態 =====",ls.monitoring?.enabled?"監視状況：監視中\n開始："+ymdw(ls.monitoring.start_date)+"\n終了："+ymdw(ls.monitoring.end_date):"監視状況：停止中","TOSS監視："+(c.monitor_enabled?"ON":"OFF"),"","エラー状況："];const er=r.errors&&typeof r.errors==="object"?r.errors:{};const errorItems=[];for(const k of ERRORS){const v=k==="LINE送信エラー"?ls.last_line_error:er[k];if(v)errorItems.push("・"+k+"："+(Array.isArray(v)?v.join(" / "):String(v)));}if(bak)errorItems.push("・状態ファイルエラー（TOSS）：本体に問題がありバックアップを使用中");if(!errorItems.length){lines.push("【＝ 現在エラーはありません ＝】");}else{lines.push("【エラーあり】",...errorItems);}lines.push("","メンテナンス情報：");if(r.monitor_status==="maintenance")lines.push("メンテナンス：現在メンテナンス中です。");else{const ds=Array.isArray(ts.maintenance_dates)?ts.maintenance_dates.filter(dateOk):[],w={today:today()};w.maximum=addDay(w.today,DAY_MAX);const sh=ds.filter(x=>x>=w.today&&x<=w.maximum);lines.push(sh.length?"メンテナンス予定："+sh.map(ymdw).join(", "):"メンテナンス：現在の告知なし");}lines.push("",r.last_success_at?"TOSS最終正常取得："+fresh(r.last_success_at):"保存済み状態："+fresh(ts.saved_at));await reply(e.replyToken,[lines.join("\n")]);return;}
+  if(d==="menu=status"){await clearOp();const r=await runtime(),c=await config(),ls=await lineState();let ts={};let bak=false;try{const z=await tossState();ts=z.state;bak=z.backup}catch{}const lines=["===== 現在の状態 =====",ls.monitoring?.enabled?"監視状況：監視中\n開始："+ymdw(ls.monitoring.start_date)+"\n終了："+ymdw(ls.monitoring.end_date)+slotsText(ls.monitoring.slots):"監視状況：停止中","TOSS監視："+(c.monitor_enabled?"ON":"OFF"),"","エラー状況："];const er=r.errors&&typeof r.errors==="object"?r.errors:{};const errorItems=[];for(const k of ERRORS){const v=k==="LINE送信エラー"?ls.last_line_error:er[k];if(v)errorItems.push("・"+k+"："+(Array.isArray(v)?v.join(" / "):String(v)));}if(bak)errorItems.push("・状態ファイルエラー（TOSS）：本体に問題がありバックアップを使用中");if(!errorItems.length){lines.push("【＝ 現在エラーはありません ＝】");}else{lines.push("【エラーあり】",...errorItems);}lines.push("","メンテナンス情報：");if(r.monitor_status==="maintenance")lines.push("メンテナンス：現在メンテナンス中です。");else{const ds=Array.isArray(ts.maintenance_dates)?ts.maintenance_dates.filter(dateOk):[],w={today:today()};w.maximum=addDay(w.today,DAY_MAX);const sh=ds.filter(x=>x>=w.today&&x<=w.maximum);lines.push(sh.length?"メンテナンス予定："+sh.map(ymdw).join(", "):"メンテナンス：現在の告知なし");}lines.push("",r.last_success_at?"TOSS最終正常取得："+fresh(r.last_success_at):"保存済み状態："+fresh(ts.saved_at));await reply(e.replyToken,[lines.join("\n")]);return;}
   if(d.indexOf("flow=")===0){await datePostback(e);}
 }
 async function verify(body,sig){
@@ -302,7 +328,7 @@ async function scheduledTask(){
       if(shouldCompare){
         let prev={statuses:{}};try{prev=await read(STATE_BAK_KEY,{statuses:{}})}catch{}
         const changes=[];
-        for(const[k,v]of Object.entries(currentState.statuses||{})){if(!v||v.status!=="空き")continue;const p=k.split("|"),dd=p[0],d2=dateOk(dd)?dd:null;if(!d2||d2<st||d2>ed)continue;const old=prev.statuses?.[k];if(!old||old.status==="空き")continue;changes.push({date:dd,facility:v.facility||"不明",item:v.item||"不明",time_name:v.time_name||p[2],card_no:v.card_no==null?p[1]:v.card_no,from:old.status});}
+        for(const[k,v]of Object.entries(currentState.statuses||{})){if(!v||v.status!=="空き")continue;const p=k.split("|"),dd=p[0],d2=dateOk(dd)?dd:null;if(!d2||d2<st||d2>ed)continue;if(!slotOk(ls.monitoring.slots,d2,hour(v.time_name||p[2])))continue;const old=prev.statuses?.[k];if(!old||old.status==="空き")continue;changes.push({date:dd,facility:v.facility||"不明",item:v.item||"不明",time_name:v.time_name||p[2],card_no:v.card_no==null?p[1]:v.card_no,from:old.status});}
         changes.sort((a,b)=>[a.date,hour(a.time_name)??99,Number(a.card_no)||9999,a.time_name].join("|").localeCompare([b.date,hour(b.time_name)??99,Number(b.card_no)||9999,b.time_name].join("|")));
         let delivered=true;
         if(changes.length){const sig=btoa(unescape(encodeURIComponent(JSON.stringify(changes))));if(sig!==ls.last_toss_alert_signature){delivered=await notify(ls,vacancyMessages(currentState,changes),"空き化通知失敗");if(delivered)ls.last_toss_alert_signature=sig;}}
