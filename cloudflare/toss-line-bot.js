@@ -277,6 +277,26 @@ async function restartTask(){
   await tokenExpiryNotice(st);
   if(JSON.stringify(st)!==before)await TOSS_KV.put(RESTART_KEY,JSON.stringify(st));
 }
+// ===== エラー通知を「概要」と「詳細」の短い文にする =====
+// 技術的なログ（Call log・Cookie・ブラウザ情報など）はLINEに載せない。
+function errorCause(t){
+  if(/ECONNRESET|socket hang up|ECONNABORTED/i.test(t))return["TOSSのサーバーとの通信が途中で切れました","通信の切断（ECONNRESET）"];
+  if(/timed? ?out|Timeout|ETIMEDOUT/i.test(t))return["TOSSのサーバーから時間内に応答がありませんでした","応答なし（タイムアウト）"];
+  if(/ENOTFOUND|EAI_AGAIN|ECONNREFUSED/i.test(t))return["TOSSのサーバーに接続できませんでした","接続できない（"+(t.match(/ENOTFOUND|EAI_AGAIN|ECONNREFUSED/i)||[""])[0]+"）"];
+  const h=t.match(/HTTP\s*(?:status\s*)?([45]\d\d)/i);if(h)return["TOSSのサーバーがエラーを返しました","HTTP "+h[1]+(h[1][0]==="5"?"（サーバー側の不調）":"")];
+  return[null,t.split(/\n|Call log/)[0].replace(/^\d{4}-\d{2}-\d{2}:\s*/,"").replace(/^(RuntimeError|Error|Exception):\s*/,"").slice(0,120)];
+}
+function errorNotice(payload){
+  const ov=[],dt=[];
+  for(const[k,v]of Object.entries(payload)){
+    for(const one of(Array.isArray(v)?v:[v])){
+      const t=typeof one==="string"?one:JSON.stringify(one),dm=t.match(/^(\d{4}-\d{2}-\d{2}):/),d=dm&&dateOk(dm[1])?ymdw(dm[1]):null,c=errorCause(t);
+      const o=(c[0]||k+"が起きました")+(d?"（"+d+"のページ取得時）":"");if(!ov.includes(o))ov.push(o);
+      dt.push("・種類："+k+(d?"\n・対象："+d:"")+"\n・原因："+c[1]);
+    }
+  }
+  return("TOSS監視でエラーを検知しました。\n\n【概要】\n"+ov.slice(0,3).join("\n")+"\n一時的な不調なら、次回以降の取得で自動的に回復し、回復したらお知らせします。\n\n【詳細】\n"+dt.slice(0,5).join("\n\n")+(dt.length>5?"\n\nほか"+(dt.length-5)+"件":"")).slice(0,5000);
+}
 async function scheduledTask(){
   if(["2026-10-16","2026-10-17"].includes(today()))return;
   const now=new Date(),jstParts=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Tokyo",hour:"2-digit",hourCycle:"h23"}).formatToParts(now),jstHour=Number(jstParts.find(x=>x.type==="hour")?.value??"99");
@@ -306,7 +326,7 @@ async function scheduledTask(){
   const runtimeReady=r.monitor_status!=="starting"&&r.monitor_status!=="running";
   if(r.monitor_status!=="maintenance"&&runtimeReady&&Number.isFinite(en)&&Number.isFinite(ru)&&ru>=en){
     if(hasRuntimeErrors){
-      if(!hadRuntimeErrors)await notify(ls,["TOSS監視でエラーを検知しました。",es],"TOSSエラー通知失敗");
+      if(!hadRuntimeErrors)await notify(ls,[errorNotice(payload)],"TOSSエラー通知失敗");
       // エラー内容が変化しても、継続中の同一障害として1回だけ通知する。
       ls.last_toss_runtime_signature=es;
     }else{
