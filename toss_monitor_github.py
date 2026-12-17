@@ -132,6 +132,23 @@ def is_first_post_night_scan(previous_state):
     return saved_epoch < today_start.timestamp()
 
 
+def load_previous_date_fetched_at():
+    """前回の実行状態から日付ごとの最終取得時刻を読む。読めなくても監視は続ける。"""
+    try:
+        response = api_request("GET", "/api/runtime")
+    except Exception as exc:
+        print(f"前回の日付ごとの取得時刻を読めませんでした（監視は続行）: {exc}")
+        return {}
+    runtime = response.get("runtime") if isinstance(response, dict) else None
+    value = runtime.get("date_fetched_at") if isinstance(runtime, dict) else None
+    if not isinstance(value, dict):
+        return {}
+    return {
+        k: v for k, v in value.items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+
+
 def write_local_state(state):
     monitor.STATE_FILE.write_text(
         json.dumps(state, ensure_ascii=False, indent=2),
@@ -200,6 +217,9 @@ def main():
         "process_started_at": process_started_at,
         "last_scan_started_at": None,
         "last_scan_finished_at": None,
+        # 取得できなかった日や、全体が失敗した回でも、前回の日付ごとの取得時刻を引き継ぐ。
+        "date_fetched_at": load_previous_date_fetched_at(),
+        "stale_dates": None,
     })
 
     config = api_request("GET", "/api/config")

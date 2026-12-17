@@ -36,6 +36,8 @@ CLOSED_WEEKDAYS = {0}  # 月曜除外
 # サーバーへ短時間に連続送信しないための間隔。
 REQUEST_GAP_SECONDS = 0.20
 HTTP_TIMEOUT_MS = 20_000
+# 日付の取得がこの回数続けて失敗したら、その回の残りの取得を中止する。
+MAX_CONSECUTIVE_DATE_FAILURES = 2
 CHECK_INTERVAL_SECONDS = 5 * 60
 
 # システム側の夜間停止時間（JST）。TOSS取得・通知処理を行わない。
@@ -2063,6 +2065,8 @@ def scan_once(playwright):
 
         results_by_date = {}
         errors_by_date = {}
+        fetched_at_by_date = {}
+        consecutive_failures = 0
 
         for target_date in target_dates:
             ensure_not_maintenance()
@@ -2081,6 +2085,8 @@ def scan_once(playwright):
                     browser_charset,
                 )
                 results_by_date[date_str] = facilities
+                fetched_at_by_date[date_str] = now_iso()
+                consecutive_failures = 0
                 trace(f"日付取得完了: {date_str}")
             except MaintenanceWindowError:
                 # 日次の夜間停止は予定された停止。取得エラーとして集計せず、
@@ -2092,15 +2098,38 @@ def scan_once(playwright):
                     f"日付取得エラー: {date_str} | "
                     f"{type(exc).__name__}: {exc}"
                 )
-                # 1日でも取得失敗したら、後続のHTTP送信は停止。
-                break
+                # 1日だけの失敗はその日を飛ばして続行する（その日は前回の状態を残す）。
+                # 2日続けて失敗したらTOSSが不調とみなし、後続のHTTP送信は停止。
+                consecutive_failures += 1
+                if consecutive_failures >= MAX_CONSECUTIVE_DATE_FAILURES:
+                    trace("連続して取得に失敗したため、残りの日付の取得を中止します。")
+                    break
 
-        complete = (
-            not errors_by_date
-            and len(results_by_date) == len(target_dates)
-        )
+        # 取得できなかった日（失敗した日と、中止で取りに行かなかった日）。
+        # これらの日は前回の状態と前回の取得時刻をそのまま残す。
+        stale_dates = [
+            d.isoformat() for d in target_dates
+            if d.isoformat() not in results_by_date
+        ]
+        error_blob = None
+        error_category = None
+        if errors_by_date:
+            details = []
+            for date_str in sorted(errors_by_date):
+                details.append(f"{date_str}: {errors_by_date[date_str]}")
+            if len(stale_dates) > len(errors_by_date):
+                details.append(
+                    f"ほか{len(stale_dates) - len(errors_by_date)}日は取得を中止したため前回の状態のままです"
+                )
+            error_blob = " / ".join(details)
+            page_words = ("件数", "allCount", "DOM", "フォーム", "施設", "icon", "日付", "ページ")
+            error_category = (
+                "TOSSページ構造エラー"
+                if any(word in error_blob for word in page_words)
+                else "TOSS取得エラー"
+            )
 
-        if not complete:
+        if not results_by_date:
             result_text = format_results(
                 results_by_date,
                 [],
@@ -2111,16 +2140,6 @@ def scan_once(playwright):
                 range_end=end_date,
             )
             save_result(result_text)
-            details = []
-            for date_str in sorted(errors_by_date):
-                details.append(f"{date_str}: {errors_by_date[date_str]}")
-            error_blob = " / ".join(details)
-            page_words = ("件数", "allCount", "DOM", "フォーム", "施設", "icon", "日付", "ページ")
-            error_category = (
-                "TOSSページ構造エラー"
-                if any(word in error_blob for word in page_words)
-                else "TOSS取得エラー"
-            )
             save_runtime({
                 "monitor_status": "error",
                 "last_scan_finished_at": now_iso(),
@@ -2151,7 +2170,7 @@ def scan_once(playwright):
         result_text = format_results(
             results_by_date,
             changes,
-            {},
+            errors_by_date,
             notice_errors=notice_errors,
             maintenance_dates=maintenance_dates,
             range_start=today,
@@ -2183,16 +2202,33 @@ def scan_once(playwright):
             system_windows=system_windows,
         )
 
+        # 日付ごとの最終取得時刻。取得できなかった日は前回の時刻を残す。
+        date_fetched_at = {}
+        previous_fetched = load_runtime().get("date_fetched_at")
+        if isinstance(previous_fetched, dict):
+            for key, value in previous_fetched.items():
+                if key in keep_dates and isinstance(value, str):
+                    date_fetched_at[key] = value
+        date_fetched_at.update(fetched_at_by_date)
+
+        if stale_dates:
+            trace(
+                "一部の日付を取得できなかったため、その日は前回の状態を残しました: "
+                + ", ".join(stale_dates)
+            )
+
         save_runtime({
             "monitor_status": "ok",
             "last_scan_finished_at": now_iso(),
             "last_success_at": now_iso(),
             "last_status_count": len(current_statuses),
             "last_scan_has_notice_error": bool(notice_errors),
+            "stale_dates": stale_dates,
+            "date_fetched_at": date_fetched_at,
             "errors": {
-                "TOSS取得エラー": None,
+                "TOSS取得エラー": error_blob if error_category == "TOSS取得エラー" else None,
                 "お知らせ取得エラー": notice_errors or None,
-                "TOSSページ構造エラー": None,
+                "TOSSページ構造エラー": error_blob if error_category == "TOSSページ構造エラー" else None,
                 "状態ファイルエラー": None,
             },
             "maintenance_dates": [d.isoformat() for d in sorted(maintenance_dates)],
@@ -2204,6 +2240,7 @@ def scan_once(playwright):
 
         trace(
             f"HTTP監視完了: 日数={len(results_by_date)}, "
+            f"取得できなかった日数={len(stale_dates)}, "
             f"ステータス数={len(current_statuses)}, "
             f"空き化（○以外→○）={len(changes)}"
         )

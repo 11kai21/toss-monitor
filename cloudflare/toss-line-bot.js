@@ -56,7 +56,8 @@ async function dayMsg(s,d,slots){
   const ls=await lineState(),beforeIcons=JSON.stringify(ls.facility_icons||{}),by={9:[],13:[],17:[]};
   for(const[k,v]of Object.entries(s.statuses||{})){if(!v||v.status!=="空き")continue;const p=k.split("|");if(p.length<3||p[0]!==d)continue;const h=hour(v.time_name||p[2]);if(by[h])by[h].push({v:v,card:v.card_no==null?p[1]:v.card_no,time:v.time_name||p[2]});}
   for(const h of HOURS)by[h].sort((a,b)=>(Number(a.card)||9999)-(Number(b.card)||9999));
-  const r=await runtime(),displaySavedAt=r.last_success_at||s.saved_at;
+  // 日付ごとの最終取得時刻を表示する。取得できなかった日は前回の時刻のまま（最新に引っぱらない）。
+  const r=await runtime(),df=r.date_fetched_at&&typeof r.date_fetched_at==="object"?r.date_fetched_at:{},displaySavedAt=(typeof df[d]==="string"&&df[d])||r.last_success_at||s.saved_at;
   const hs=daySlots(slots,d),lines=[label(d),"最終取得："+fresh(displaySavedAt)];if(hs.length<HOURS.length)lines.push("表示する時間帯："+slotsName(hs));lines.push("");
   for(let i=0;i<hs.length;i++){const h=hs[i];if(i)lines.push("");lines.push("【"+h+"時】");if(!by[h].length){lines.push("空きなし");continue;}for(const x of by[h]){const f=x.v.facility||"不明";if(!ls.facility_icons[f]){const pal=["🔵","🟢","🟠","🟣","🟡","🔴","🟦","🟩","🟧","🟪","🟨","🟥"],used=new Set(Object.values(ls.facility_icons));ls.facility_icons[f]=pal.find(z=>!used.has(z))||pal[Object.keys(ls.facility_icons).length%pal.length];}lines.push(ls.facility_icons[f]+" "+f);lines.push(x.v.item||"不明");lines.push("");}}
   if(JSON.stringify(ls.facility_icons||{})!==beforeIcons)await saveLine(ls);
